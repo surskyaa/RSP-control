@@ -215,7 +215,7 @@ public class MainActivity extends Activity {
     }
     void removeDevice(String m){
         new AlertDialog.Builder(this).setTitle("Удалить розетку?")
-            .setMessage(prefs.getString(m,m)+" и её расписание исчезнут из списка. Питание не изменится.")
+            .setMessage(prefs.getString(m,m)+" и её расписание исчезнут из списка. События в памяти розетки продолжат работать. Питание не изменится.")
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,w)->{
                 Set<String> devices=Schedule.devices(this);
                 devices.remove(m);
@@ -237,7 +237,7 @@ public class MainActivity extends Activity {
     void refreshPlans(){
         for(String m:summaries.keySet()){
             int on=prefs.getInt(Schedule.key(m,ON),0),off=prefs.getInt(Schedule.key(m,OFF),0);
-            String summary=on+off==0?"Расписание не задано":"Вкл.   "+describe(on)+"\nВыкл. "+describe(off);
+            String summary=on+off==0?"На планшете нет расписания":"Вкл.   "+describe(on)+"\nВыкл. "+describe(off);
             if(on+off!=0&&!getSystemService(AlarmManager.class).canScheduleExactAlarms())
                 summary+="\nПриостановлено • разрешите точные будильники";
             summaries.get(m).setText(summary);
@@ -264,6 +264,78 @@ public class MainActivity extends Activity {
     protected void onPause(){
         prefs.unregisterOnSharedPreferenceChangeListener(observer);
         super.onPause();
+    }
+    void calendar(String m,TextView status,CalendarJob job){
+        if(active!=null)return;
+        if(checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=0){
+            requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT},1);
+            status.setText("Разрешите Bluetooth и повторите");return;
+        }
+        active=new Session(this,m,STATE,status::setText,msg->{
+            active=null;
+            for(Button b:actions)b.setEnabled(true);
+            if(job.verified&&!isFinishing()&&!isDestroyed())showCalendar(m,status,job,msg);
+        });
+        active.job=job;
+        for(Button b:actions)b.setEnabled(false);
+        active.connect();
+    }
+    void showCalendar(String m,TextView status,CalendarJob job,String msg){
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout form=new LinearLayout(this);
+        form.setOrientation(1);
+        form.setPadding(dp(18),dp(10),dp(18),dp(10));
+        scroll.addView(form);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("В памяти розетки • "+prefs.getString(m,m))
+            .setView(scroll).setNegativeButton("Закрыть",null).create();
+        label(form,msg,16,teal);
+        label(form,"Время планшета. Нажмите на событие, чтобы удалить его. Записи сохраняются в розетке даже после удаления карточки.",15,ink);
+        if(prefs.getInt(Schedule.key(m,ON),0)+prefs.getInt(Schedule.key(m,OFF),0)>0)
+            label(form,"На планшете тоже есть расписание. Проверьте, нет ли конфликтов.",16,0xff983b20);
+        for(Event e:job.entries.values()){
+            button(form,e.toString(),false,v->new AlertDialog.Builder(this).setTitle("Удалить из памяти розетки?")
+                .setMessage(e.toString()).setNegativeButton("Отмена",null)
+                .setPositiveButton("Удалить",(d,w)->{dialog.dismiss();calendar(m,status,new CalendarJob(null,e,false));}).show());
+        }
+        if(job.count==0)label(form,"Событий пока нет",17,ink);
+        button(form,"Синхронизировать часы",false,v->new AlertDialog.Builder(this)
+            .setMessage("Установить время и часовой пояс планшета? Это повлияет на все события розетки.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Установить",(d,w)->{
+                dialog.dismiss();calendar(m,status,new CalendarJob(null,null,true));
+            }).show());
+        if(Math.abs(job.drift)<=60&&job.count<job.max){
+            button(form,"＋  Включение",true,v->{dialog.dismiss();pickTime(m,status,ON);});
+            button(form,"＋  Выключение",false,v->{dialog.dismiss();pickTime(m,status,OFF);});
+        }else if(Math.abs(job.drift)>60)label(form,"Для добавления событий синхронизируйте часы.",16,ink);
+        dialog.show();
+    }
+    void pickTime(String m,TextView status,int action){
+        java.time.ZonedDateTime start=java.time.ZonedDateTime.now().plusMinutes(5);
+        new TimePickerDialog(this,(picker,h,min)->{
+            String title=(action==ON?"Включить":"Выключить")+String.format(Locale.ROOT," в %02d:%02d",h,min);
+            boolean[] chosen=new boolean[7];
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title+" • дни повтора")
+                .setMultiChoiceItems(days,chosen,(d,i,on)->chosen[i]=on)
+                .setNegativeButton("Отмена",null).setNeutralButton("Один раз",null)
+                .setPositiveButton("Повторять",null).show();
+            View.OnClickListener save=v->{
+                int mask=0;
+                boolean once=v==dialog.getButton(-3);
+                if(!once)for(int j=0;j<7;j++)if(chosen[j])mask|=1<<j;
+                if(!once&&mask==0){Toast.makeText(this,"Отметьте дни недели",Toast.LENGTH_SHORT).show();return;}
+                java.time.ZonedDateTime now=java.time.ZonedDateTime.now();
+                long first=Week.next(((once?127:mask)<<11)+h*60+min,now);
+                java.time.ZonedDateTime local=java.time.Instant.ofEpochMilli(first).atZone(now.getZone());
+                byte[] event=Event.build(local,mask,action);
+                dialog.dismiss();
+                new AlertDialog.Builder(this).setTitle("Записать в розетку?")
+                    .setMessage(prefs.getString(m,m)+"\n"+new Event(event)+"\nПервый запуск "+local.toLocalDate()+
+                        "\nПроверьте работу без нагрузки. Поддержка RSP-100S экспериментальная.")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Записать",(d,w)->calendar(m,status,new CalendarJob(event,null,false))).show();
+            };
+            dialog.getButton(-3).setOnClickListener(save);
+            dialog.getButton(-1).setOnClickListener(save);
+        },start.getHour(),start.getMinute(),true).show();
     }
     void editPlan(String m){
         ScrollView scroll=new ScrollView(this);
@@ -379,7 +451,8 @@ public class MainActivity extends Activity {
         actions.add(button(c,"Проверить состояние",false,v->start(mac,STATE,status)));
         summaries.put(mac,label(c,"",16,ink));
         history.put(mac,label(c,"",14,teal));
-        button(c,"Расписание",false,v->editPlan(mac));
+        actions.add(button(c,"В памяти розетки • календарь",true,v->calendar(mac,status,new CalendarJob(null,null,false))));
+        actions.add(button(c,"Расписание на планшете",false,v->editPlan(mac)));
         LinearLayout tools=new LinearLayout(this);
         c.addView(tools,new LinearLayout.LayoutParams(-1,-2));
         button(tools,"Переименовать",false,v->{

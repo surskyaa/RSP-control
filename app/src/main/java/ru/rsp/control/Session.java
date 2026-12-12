@@ -23,7 +23,20 @@ final class Session extends BluetoothGattCallback {
         final byte[] id=new byte[8];
         BluetoothGatt g;
         BluetoothGattCharacteristic tx,rx;
+        CalendarJob job;
         int seq,op;
+        void write(int cmd,byte[] payload){
+            op=cmd;
+            byte[] frame=new byte[payload.length+4];
+            frame[0]=85;frame[1]=(byte)seq;frame[2]=(byte)cmd;
+            System.arraycopy(payload,0,frame,3,payload.length);
+            frame[frame.length-1]=(byte)170;
+            writing=true;
+            ui.removeCallbacks(timeout);
+            ui.postDelayed(timeout,6500);
+            if(g.writeCharacteristic(tx,frame,BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)!=0)
+                finish("Запись не подтверждена. Проверьте календарь");
+        }
         boolean writing;
         byte[] pending;
         final Runnable timeout=()->finish("Нет ответа. Проверьте Bluetooth и расстояние до розетки");
@@ -107,6 +120,11 @@ final class Session extends BluetoothGattCallback {
             });
         }
         void receive(byte[] data){
+            if(job!=null&&op!=AUTH){
+                seq=(seq+1)%100;
+                job.accept(op,data);
+                return;
+            }
             boolean ok;
             try{ok=response(data,seq,op);}catch(IllegalArgumentException e){finish(e.getMessage());return;}
             seq++;
@@ -115,7 +133,7 @@ final class Session extends BluetoothGattCallback {
                 if(target!=STATE&&ok!=(target==ON))result+=" • переключение не подтверждено";
                 finish(result+"  ·  "+android.text.format.DateFormat.format("HH:mm:ss",new Date()));
             }else if(op==AUTH){
-                if(ok)send(target);else finish("Авторизация отклонена. Включите режим сопряжения");
+                if(ok&&job!=null)job.start(this);else if(ok)send(target);else finish("Авторизация отклонена. Включите режим сопряжения");
             }else if(ok)ui.postDelayed(()->{if(!closed)event(()->send(STATE));},450);
             else finish("Розетка отклонила команду");
         }

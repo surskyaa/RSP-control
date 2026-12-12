@@ -33,6 +33,12 @@ class ProtocolTest {
         assert Week.next(2048+420,monday)==monday.plusWeeks(1).toInstant().toEpochMilli();
         assert Week.next((2048<<6),monday)==monday.plusDays(6).withHour(0).toInstant().toEpochMilli();
         assert Week.next((127<<11),monday)==monday.plusDays(1).withHour(0).toInstant().toEpochMilli();
+        java.time.ZonedDateTime early=monday.withHour(1);
+        Event ev=new Event(Event.build(early,1,ON));
+        assert ev.enabled&&ev.type==2&&ev.mask==64&&ev.action==ON&&ev.epoch==early.toEpochSecond();
+        assert new Event(Event.build(monday,127,OFF)).type==1;
+        assert new Event(Event.build(monday,0,OFF)).type==0;
+        for(int i=1;i<=127;i++)assert Event.rotate(Event.rotate(i,-1),1)==i;
         System.out.println("Protocol OK");
     }
 }
