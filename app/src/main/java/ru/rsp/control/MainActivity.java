@@ -2,6 +2,7 @@ package ru.rsp.control;
 
 import android.app.*;
 import android.bluetooth.*;
+import android.bluetooth.le.*;
 import android.content.*;
 import android.os.*;
 import android.view.*;
@@ -66,6 +67,119 @@ public class MainActivity extends Activity {
         label(page,"При первом подключении включите режим сопряжения на розетке и нажмите «Проверить состояние».",15,ink);
         setContentView(scroll);
     }
+    int pendingSlot;
+    Search search;
+    void findSocket(int slot){
+        String[] permissions={android.Manifest.permission.BLUETOOTH_SCAN,android.Manifest.permission.BLUETOOTH_CONNECT};
+        for(String permission:permissions){
+            if(checkSelfPermission(permission)!=0){
+                pendingSlot=slot;
+                requestPermissions(permissions,2);
+                return;
+            }
+        }
+        try{
+            BluetoothAdapter adapter=getSystemService(BluetoothManager.class).getAdapter();
+            BluetoothLeScanner scanner=adapter==null?null:adapter.getBluetoothLeScanner();
+            if(scanner==null){
+                Toast.makeText(this,"Включите Bluetooth и повторите поиск",Toast.LENGTH_LONG).show();
+                return;
+            }
+            search=new Search(scanner,slot);
+            search.begin();
+        }catch(SecurityException e){
+            Toast.makeText(this,"Разрешите доступ к устройствам поблизости",Toast.LENGTH_LONG).show();
+        }
+    }
+    public void onRequestPermissionsResult(int code,String[] names,int[] results){
+        super.onRequestPermissionsResult(code,names,results);
+        if(code!=2||pendingSlot==0)return;
+        if(results.length==2&&results[0]==0&&results[1]==0)findSocket(pendingSlot);
+        else Toast.makeText(this,"Для поиска разрешите доступ к устройствам поблизости в настройках приложения",Toast.LENGTH_LONG).show();
+    }
+    protected void onStop(){
+        if(search!=null)search.dialog.dismiss();
+        super.onStop();
+    }
+    class Search extends ScanCallback {
+        final BluetoothLeScanner scanner;
+        final int slot;
+        final Map<String,String> names=new LinkedHashMap<>();
+        final Set<String> likely=new HashSet<>();
+        final List<String> addresses=new ArrayList<>();
+        final ArrayAdapter<String> rows=new ArrayAdapter<>(MainActivity.this,android.R.layout.simple_list_item_1);
+        AlertDialog dialog;
+        TextView info;
+        CheckBox all;
+        boolean scanning;
+        final Runnable timeout=()->stop("Поиск завершён");
+        Search(BluetoothLeScanner scanner,int slot){this.scanner=scanner;this.slot=slot;}
+        void begin(){
+            LinearLayout panel=new LinearLayout(MainActivity.this);
+            panel.setOrientation(1);
+            panel.setPadding(dp(20),dp(8),dp(20),0);
+            info=label(panel,"Ищем розетки рядом…",16,teal);
+            all=new CheckBox(MainActivity.this);
+            all.setText("Все BLE-устройства, включая безымянные");
+            all.setOnCheckedChangeListener((v,on)->refresh());
+            panel.addView(all);
+            ListView list=new ListView(MainActivity.this);
+            list.setAdapter(rows);
+            panel.addView(list,new LinearLayout.LayoutParams(-1,dp(240)));
+            list.setOnItemClickListener((parent,v,pos,id)->{
+                String address=addresses.get(pos);
+                if(address.equals(prefs.getString("address"+(3-slot),""))){
+                    info.setText("Эта розетка уже добавлена в другую карточку");
+                    return;
+                }
+                prefs.edit().putString("address"+slot,address).apply();
+                dialog.dismiss();
+                recreate();
+            });
+            dialog=new AlertDialog.Builder(MainActivity.this).setTitle("Выберите розетку "+slot)
+                .setView(panel).setNegativeButton("Закрыть",null).create();
+            dialog.setOnDismissListener(d->{stop("");if(search==this)search=null;});
+            dialog.show();
+            scanning=true;
+            ui.postDelayed(timeout,15000);
+            try{scanner.startScan(this);}
+            catch(RuntimeException e){stop("Не удалось запустить поиск. Проверьте Bluetooth и разрешения");}
+        }
+        void refresh(){
+            addresses.clear();
+            rows.setNotifyOnChange(false);
+            rows.clear();
+            for(String address:names.keySet()){
+                if(!all.isChecked()&&!likely.contains(address))continue;
+                addresses.add(address);
+                rows.add(names.get(address)+"\n"+address);
+            }
+            rows.notifyDataSetChanged();
+        }
+        void stop(String message){
+            if(!scanning)return;
+            scanning=false;
+            ui.removeCallbacks(timeout);
+            try{scanner.stopScan(this);}catch(RuntimeException ignored){}
+            info.setText(message+(addresses.isEmpty()&&!all.isChecked()?". Попробуйте показать все устройства.":""));
+        }
+        public void onScanFailed(int code){ui.post(()->stop("Ошибка поиска "+code+". Повторите через минуту"));}
+        public void onScanResult(int type,ScanResult result){
+            ui.post(()->{
+                if(!scanning||search!=this)return;
+                String address=result.getDevice().getAddress();
+                ScanRecord record=result.getScanRecord();
+                String name=record==null?null:record.getDeviceName();
+                if(name==null||name.trim().isEmpty())name=names.getOrDefault(address,"Без имени");
+                String normalized=name.toUpperCase(Locale.ROOT).replace("-","").replace(" ","");
+                boolean match=normalized.contains("RSP")||normalized.contains("SKYPORT")
+                    ||normalized.contains("REDMOND")||normalized.startsWith("R4S")
+                    ||(record!=null&&record.getServiceUuids()!=null&&record.getServiceUuids().contains(new ParcelUuid(uart(1))));
+                boolean changed=match&&likely.add(address);
+                if(!name.equals(names.put(address,name))||changed)refresh();
+            });
+        }
+    }
     void card(String mac,int index){
         LinearLayout c=new LinearLayout(this);
         c.setOrientation(1);
@@ -74,7 +188,8 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.topMargin=dp(16);
         page.addView(c,lp);
-        button(c,mac.isEmpty()?"Указать адрес розетки "+index:"Изменить адрес",false,v->{
+        actions.add(button(c,mac.isEmpty()?"Найти розетку "+index:"Найти другую розетку",mac.isEmpty(),v->findSocket(index)));
+        actions.add(button(c,"Ввести адрес вручную",false,v->{
             EditText input=new EditText(this);
             input.setSingleLine();
             input.setHint("XX:XX:XX:XX:XX:XX");
@@ -89,8 +204,7 @@ public class MainActivity extends Activity {
                 dialog.dismiss();
                 recreate();
             });
-        });
-        actions.add((Button)c.getChildAt(0));
+        }));
         if(mac.isEmpty())return;
         TextView title=label(c,prefs.getString(mac,"Розетка "+index),24,ink);
         label(c,mac,14,0xff526575);
