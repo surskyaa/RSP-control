@@ -4,7 +4,7 @@ bt="${BT:-$ANDROID_HOME/build-tools/35.0.0}"
 jar="${PLATFORM:-$ANDROID_HOME/platforms/android-35/android.jar}"
 src=app/src/main/java/ru/rsp/control
 mkdir -p build/{classes,tests,dex}
-javac -encoding UTF-8 -d build/tests "$src/Protocol.java" ProtocolTest.java
+javac -encoding UTF-8 -d build/tests "$src/Protocol.java" "$src/Week.java" ProtocolTest.java
 java -ea -cp build/tests ru.rsp.control.ProtocolTest
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar:$bt/core-lambda-stubs.jar" -d build/classes "$src"/*.java
 "$bt/d8" --min-api 33 --lib "$jar" --output build/dex build/classes/ru/rsp/control/*.class

@@ -27,6 +27,12 @@ class ProtocolTest {
         reject("55010301aa",2,ON);
         reject("55010301aa",1,OFF);
         reject("5501030100",1,ON);
+        java.time.ZonedDateTime monday=java.time.ZonedDateTime.parse("2026-12-14T07:00:00+03:00");
+        assert Week.next(0,monday)==0;
+        assert Week.next(2048+480,monday)==monday.plusHours(1).toInstant().toEpochMilli();
+        assert Week.next(2048+420,monday)==monday.plusWeeks(1).toInstant().toEpochMilli();
+        assert Week.next((2048<<6),monday)==monday.plusDays(6).withHour(0).toInstant().toEpochMilli();
+        assert Week.next((127<<11),monday)==monday.plusDays(1).withHour(0).toInstant().toEpochMilli();
         System.out.println("Protocol OK");
     }
 }

@@ -60,13 +60,33 @@ public class MainActivity extends Activity {
         page=new LinearLayout(this);
         page.setOrientation(1);
         page.setPadding(dp(16),dp(24),dp(16),dp(32));
-        scroll.addView(page,new FrameLayout.LayoutParams(Math.min(dp(660),getResources().getDisplayMetrics().widthPixels),-2,Gravity.CENTER_HORIZONTAL));
-        label(page,"RSP Control",32,ink);
-        label(page,"RSP-100S   •   Прямое подключение по Bluetooth",15,teal);
-        for(int i=1;i<=2;i++)card(prefs.getString("address"+i,""),i);
-        label(page,"При первом подключении включите режим сопряжения на розетке и нажмите «Проверить состояние».",15,ink);
+        scroll.addView(page,new FrameLayout.LayoutParams(Math.min(dp(1140),getResources().getDisplayMetrics().widthPixels),-2,Gravity.CENTER_HORIZONTAL));
+        label(page,"RSP CONTROL     /     BLUETOOTH",13,teal);
+        label(page,"Мой дом",34,ink).setTypeface(null,1);
+        Set<String> list=Schedule.devices(this);
+        int number=0;
+        LinearLayout root=page;
+        LinearLayout line=null;
+        int columns=getResources().getConfiguration().screenWidthDp>=820?2:1;
+        List<String> ordered=new ArrayList<>(list);
+        ordered.add("");
+        for(String m:ordered){
+            if(number%columns==0){
+                line=new LinearLayout(this);
+                root.addView(line,new LinearLayout.LayoutParams(-1,-2));
+            }
+            page=new LinearLayout(this);
+            page.setOrientation(1);
+            page.setPadding(dp(6),0,dp(6),0);
+            line.addView(page,new LinearLayout.LayoutParams(0,-2,1));
+            card(m,++number);
+        }
+        page=root;
+        if(columns==2&&number%2==1)line.addView(new Space(this),new LinearLayout.LayoutParams(0,1,1));
+        if(list.isEmpty())label(page,"При первом подключении включите режим сопряжения и проверьте состояние розетки.",15,ink);
         setContentView(scroll);
     }
+    static UUID uart(int n){return UUID.fromString("6e40000"+n+"-b5a3-f393-e0a9-e50e24dcca9e");}
     int pendingSlot;
     Search search;
     void findSocket(int slot){
@@ -128,11 +148,11 @@ public class MainActivity extends Activity {
             panel.addView(list,new LinearLayout.LayoutParams(-1,dp(240)));
             list.setOnItemClickListener((parent,v,pos,id)->{
                 String address=addresses.get(pos);
-                if(address.equals(prefs.getString("address"+(3-slot),""))){
+                if(Schedule.devices(MainActivity.this).contains(address)){
                     info.setText("Эта розетка уже добавлена в другую карточку");
                     return;
                 }
-                prefs.edit().putString("address"+slot,address).apply();
+                addDevice(address);
                 dialog.dismiss();
                 recreate();
             });
@@ -180,6 +200,145 @@ public class MainActivity extends Activity {
             });
         }
     }
+    final Map<String,TextView> summaries=new HashMap<>();
+    final Map<String,TextView> history=new HashMap<>();
+    final String[] days={"Пн","Вт","Ср","Чт","Пт","Сб","Вс"};
+    void addDevice(String m){
+        Set<String> devices=Schedule.devices(this);
+        devices.add(m);
+        SharedPreferences.Editor e=prefs.edit().putStringSet("devices",devices);
+        if(!prefs.contains(m)){
+            int number=prefs.getInt("serial",devices.size()-1)+1;
+            e.putString(m,"Розетка "+number).putInt("serial",number);
+        }
+        e.apply();
+    }
+    void removeDevice(String m){
+        new AlertDialog.Builder(this).setTitle("Удалить розетку?")
+            .setMessage(prefs.getString(m,m)+" и её расписание исчезнут из списка. Питание не изменится.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,w)->{
+                Set<String> devices=Schedule.devices(this);
+                devices.remove(m);
+                prefs.edit().putStringSet("devices",devices).remove(Schedule.key(m,ON))
+                    .remove(Schedule.key(m,OFF)).remove("last"+m).apply();
+                Schedule.arm(this,m,ON);
+                Schedule.arm(this,m,OFF);
+                recreate();
+            }).show();
+    }
+    String describe(int rule){
+        if(rule==0)return "Не задано";
+        int min=rule&2047;
+        String text=String.format(Locale.ROOT,"%02d:%02d   ",min/60,min%60);
+        if((rule>>11)==127)return text+"Каждый день";
+        for(int j=0;j<7;j++)if((rule&(2048<<j))!=0)text+=days[j]+" ";
+        return text;
+    }
+    void refreshPlans(){
+        for(String m:summaries.keySet()){
+            int on=prefs.getInt(Schedule.key(m,ON),0),off=prefs.getInt(Schedule.key(m,OFF),0);
+            String summary=on+off==0?"Расписание не задано":"Вкл.   "+describe(on)+"\nВыкл. "+describe(off);
+            if(on+off!=0&&!getSystemService(AlarmManager.class).canScheduleExactAlarms())
+                summary+="\nПриостановлено • разрешите точные будильники";
+            summaries.get(m).setText(summary);
+            TextView last=history.get(m);
+            String msg=prefs.getString("last"+m,"");
+            last.setVisibility(msg.isEmpty()?View.GONE:View.VISIBLE);
+            last.setText("По расписанию • "+msg);
+        }
+    }
+    final SharedPreferences.OnSharedPreferenceChangeListener observer=(p,k)->{
+        if(k!=null&&k.startsWith("last"))refreshPlans();
+    };
+    protected void onResume(){
+        super.onResume();
+        prefs.registerOnSharedPreferenceChangeListener(observer);
+        if(getSystemService(AlarmManager.class).canScheduleExactAlarms()){
+            for(String m:summaries.keySet())for(int op:new int[]{ON,OFF}){
+                String k=Schedule.key(m,op);
+                if(prefs.getInt(k,0)!=0&&!prefs.contains("due"+k))Schedule.arm(this,m,op);
+            }
+        }
+        refreshPlans();
+    }
+    protected void onPause(){
+        prefs.unregisterOnSharedPreferenceChangeListener(observer);
+        super.onPause();
+    }
+    void editPlan(String m){
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout form=new LinearLayout(this);
+        form.setOrientation(1);
+        form.setPadding(dp(20),dp(10),dp(20),dp(10));
+        scroll.addView(form);
+        label(form,"По местному времени планшета. Оставьте его рядом с розеткой и включите Bluetooth.",15,ink);
+        int[] ops={ON,OFF},minutes={480,1320};
+        CheckBox[] enabled=new CheckBox[2];
+        ToggleButton[][] checks=new ToggleButton[2][7];
+        for(int n=0;n<2;n++){
+            final int i=n;
+            int rule=prefs.getInt(Schedule.key(m,ops[i]),0);
+            if(rule!=0)minutes[i]=rule&2047;
+            CheckBox box=enabled[i]=new CheckBox(this);
+            box.setText(i==0?"Включать":"Выключать");
+            box.setTextSize(19);
+            box.setChecked(rule!=0);
+            form.addView(box);
+            Button time=button(form,describe(2048+minutes[i]).substring(0,5),true,null);
+            time.setTextSize(24);
+            time.setOnClickListener(v->new TimePickerDialog(this,(picker,h,min)->{
+                minutes[i]=h*60+min;
+                time.setText(String.format(Locale.ROOT,"%02d:%02d",h,min));
+                box.setChecked(true);
+            },minutes[i]/60,minutes[i]%60,true).show());
+            LinearLayout row=new LinearLayout(this);
+            form.addView(row,new LinearLayout.LayoutParams(-1,-2));
+            for(int j=0;j<7;j++){
+                ToggleButton day=checks[i][j]=new ToggleButton(this);
+                day.setTextOn(days[j]);
+                day.setTextOff(days[j]);
+                day.setPadding(0,0,0,0);
+                day.setChecked(rule==0||(rule&(2048<<j))!=0);
+                day.setTextColor(new android.content.res.ColorStateList(
+                    new int[][]{{android.R.attr.state_checked},{}},new int[]{0xffffffff,ink}));
+                day.setBackgroundTintList(new android.content.res.ColorStateList(
+                    new int[][]{{android.R.attr.state_checked},{}},new int[]{teal,0xffe6edf2}));
+                day.setOnClickListener(v->box.setChecked(true));
+                row.addView(day,new LinearLayout.LayoutParams(0,dp(54),1));
+            }
+        }
+        TextView error=label(form,"",15,0xffa52a21);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Расписание • "+prefs.getString(m,m))
+            .setView(scroll).setPositiveButton("Сохранить",null).setNegativeButton("Отмена",null).show();
+        dialog.getButton(-1).setOnClickListener(v->{
+            int[] rules=new int[2];
+            for(int i=0;i<2;i++)if(enabled[i].isChecked()){
+                int mask=0;
+                for(int j=0;j<7;j++)if(checks[i][j].isChecked())mask|=2048<<j;
+                if(mask==0){error.setText("Выберите хотя бы один день");return;}
+                rules[i]=mask+minutes[i];
+            }
+            if(minutes[0]==minutes[1]&&(rules[0]&rules[1])>=2048){
+                error.setText("Время включения и выключения совпадает");return;
+            }
+            if(rules[0]+rules[1]!=0){
+                if(checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=0){
+                    requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT},1);
+                    error.setText("Разрешите Bluetooth и снова нажмите «Сохранить»");return;
+                }
+                if(!getSystemService(AlarmManager.class).canScheduleExactAlarms()){
+                    error.setText("Разрешите будильники и напоминания, затем снова нажмите «Сохранить»");
+                    try{startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        android.net.Uri.parse("package:"+getPackageName())));}catch(ActivityNotFoundException ignored){}
+                    return;
+                }
+            }
+            prefs.edit().putInt(Schedule.key(m,ON),rules[0]).putInt(Schedule.key(m,OFF),rules[1]).apply();
+            for(int op:ops)Schedule.arm(this,m,op);
+            refreshPlans();
+            dialog.dismiss();
+        });
+    }
     void card(String mac,int index){
         LinearLayout c=new LinearLayout(this);
         c.setOrientation(1);
@@ -188,7 +347,8 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
         lp.topMargin=dp(16);
         page.addView(c,lp);
-        actions.add(button(c,mac.isEmpty()?"Найти розетку "+index:"Найти другую розетку",mac.isEmpty(),v->findSocket(index)));
+        if(mac.isEmpty()){
+        actions.add(button(c,"＋  Добавить розетку",true,v->findSocket(index)));
         actions.add(button(c,"Ввести адрес вручную",false,v->{
             EditText input=new EditText(this);
             input.setSingleLine();
@@ -199,23 +359,30 @@ public class MainActivity extends Activity {
             dialog.getButton(-1).setOnClickListener(view->{
                 String addr=input.getText().toString().trim().toUpperCase(Locale.ROOT).replace('-',':');
                 if(!BluetoothAdapter.checkBluetoothAddress(addr)){input.setError("Проверьте MAC-адрес");return;}
-                if(addr.equals(prefs.getString("address"+(3-index),""))){input.setError("Адрес уже используется");return;}
-                prefs.edit().putString("address"+index,addr).apply();
+                if(Schedule.devices(this).contains(addr)){input.setError("Адрес уже используется");return;}
+                addDevice(addr);
                 dialog.dismiss();
                 recreate();
             });
         }));
-        if(mac.isEmpty())return;
+        return;
+        }
         TextView title=label(c,prefs.getString(mac,"Розетка "+index),24,ink);
-        label(c,mac,14,0xff526575);
-        TextView status=label(c,"Состояние неизвестно",18,teal);
+        title.setTypeface(null,1);
+        label(c,"RSP-100S   •   "+mac,14,0xff526575);
+        TextView status=label(c,"Состояние не проверено",18,teal);
         LinearLayout row=new LinearLayout(this);
         c.addView(row,new LinearLayout.LayoutParams(-1,-2));
         actions.add(button(row,"Включить",true,v->start(mac,ON,status)));
         row.addView(new Space(this),dp(8),1);
         actions.add(button(row,"Выключить",false,v->start(mac,OFF,status)));
         actions.add(button(c,"Проверить состояние",false,v->start(mac,STATE,status)));
-        button(c,"Переименовать",false,v->{
+        summaries.put(mac,label(c,"",16,ink));
+        history.put(mac,label(c,"",14,teal));
+        button(c,"Расписание",false,v->editPlan(mac));
+        LinearLayout tools=new LinearLayout(this);
+        c.addView(tools,new LinearLayout.LayoutParams(-1,-2));
+        button(tools,"Переименовать",false,v->{
             EditText name=new EditText(this);
             name.setSingleLine();
             name.setText(title.getText());
@@ -226,6 +393,8 @@ public class MainActivity extends Activity {
                     if(!s.isEmpty()){prefs.edit().putString(mac,s).apply();title.setText(s);}
                 }).setNegativeButton("Отмена",null).show();
         });
+        tools.addView(new Space(this),dp(8),1);
+        actions.add(button(tools,"Удалить",false,v->removeDevice(mac)));
     }
     void start(String mac,int op,TextView status){
         if(active!=null)return;
@@ -234,114 +403,12 @@ public class MainActivity extends Activity {
             status.setText("Разрешите доступ к устройствам поблизости и повторите действие");
             return;
         }
-        active=new Session(mac,op,status);
+        active=new Session(this,mac,op,status::setText,msg->{active=null;for(Button b:actions)b.setEnabled(true);});
         for(Button b:actions)b.setEnabled(false);
         active.connect();
     }
     protected void onDestroy(){
         if(active!=null)active.finish("Отключено");
         super.onDestroy();
-    }
-    UUID uart(int n){return UUID.fromString("6e40000"+n+"-b5a3-f393-e0a9-e50e24dcca9e");}
-    class Session extends BluetoothGattCallback {
-        final String mac;
-        final TextView status;
-        final int target;
-        final byte[] id=new byte[8];
-        BluetoothGatt g;
-        BluetoothGattCharacteristic tx,rx;
-        int seq,op;
-        boolean writing;
-        byte[] pending;
-        final Runnable timeout=()->finish("Нет ответа. Проверьте Bluetooth и расстояние до розетки");
-        Session(String m,int t,TextView s){
-            mac=m;target=t;status=s;
-            String k="id:"+mac;
-            long value=prefs.getLong(k,0);
-            if(value==0){
-                value=new java.security.SecureRandom().nextLong();
-                prefs.edit().putLong(k,value).apply();
-            }
-            java.nio.ByteBuffer.wrap(id).putLong(value);
-        }
-        void connect(){
-            status.setText("Подключение…");
-            try{
-                BluetoothAdapter a=getSystemService(BluetoothManager.class).getAdapter();
-                if(a==null||!a.isEnabled()){finish("Включите Bluetooth");return;}
-                BluetoothDevice d=a.getRemoteLeDevice(mac,BluetoothDevice.ADDRESS_TYPE_RANDOM);
-                g=d.connectGatt(MainActivity.this,false,this,BluetoothDevice.TRANSPORT_LE);
-                if(g==null)finish("Не удалось подключиться");
-                else ui.postDelayed(timeout,20000);
-            }catch(RuntimeException e){finish("Ошибка доступа к Bluetooth");}
-        }
-        void finish(String msg){
-            if(active!=this)return;
-            active=null;
-            ui.removeCallbacks(timeout);
-            status.setText(msg);
-            for(Button b:actions)b.setEnabled(true);
-            try{if(g!=null)g.close();}catch(SecurityException ignored){}
-        }
-        void event(Runnable r){
-            ui.post(()->{
-                if(active!=this)return;
-                try{r.run();}catch(RuntimeException e){finish("Ошибка обмена Bluetooth");}
-            });
-        }
-        public void onConnectionStateChange(BluetoothGatt b,int code,int state){
-            event(()->{
-                if(code!=0||state==0)finish("Соединение прервано ("+code+")");
-                else if(state==2&&!b.discoverServices())finish("Не удалось найти службы");
-            });
-        }
-        public void onServicesDiscovered(BluetoothGatt b,int code){
-            event(()->{
-                BluetoothGattService service=b.getService(uart(1));
-                if(code!=0||service==null){finish("Служба R4S недоступна");return;}
-                tx=service.getCharacteristic(uart(2));
-                rx=service.getCharacteristic(uart(3));
-                BluetoothGattDescriptor desc=rx==null?null:rx.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
-                if(tx==null||desc==null||!b.setCharacteristicNotification(rx,true)||
-                   b.writeDescriptor(desc,BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)!=0)
-                    finish("Не удалось включить уведомления");
-            });
-        }
-        public void onDescriptorWrite(BluetoothGatt b,BluetoothGattDescriptor d,int code){
-            event(()->{if(code==0)send(AUTH);else finish("Ошибка подписки ("+code+")");});
-        }
-        void send(int cmd){
-            op=cmd;
-            status.setText(cmd==AUTH?"Авторизация…":cmd==STATE?"Проверка…":"Переключение…");
-            writing=true;
-            if(g.writeCharacteristic(tx,request(seq,op,id),BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)!=0)
-                finish("Ошибка отправки команды");
-        }
-        public void onCharacteristicWrite(BluetoothGatt b,BluetoothGattCharacteristic c,int code){
-            event(()->{
-                if(code!=0){finish("Ошибка записи ("+code+")");return;}
-                writing=false;
-                if(pending!=null){byte[] data=pending;pending=null;receive(data);}
-            });
-        }
-        public void onCharacteristicChanged(BluetoothGatt b,BluetoothGattCharacteristic c,byte[] data){
-            event(()->{
-                if(c!=rx||data.length<3||data[1]!=(byte)seq||data[2]!=(byte)op)return;
-                if(writing)pending=data;else receive(data);
-            });
-        }
-        void receive(byte[] data){
-            boolean ok;
-            try{ok=response(data,seq,op);}catch(IllegalArgumentException e){finish(e.getMessage());return;}
-            seq++;
-            if(op==STATE){
-                String result=ok?"Включена":"Выключена";
-                if(target!=STATE&&ok!=(target==ON))result+=" • переключение не подтверждено";
-                finish(result+"  ·  "+android.text.format.DateFormat.format("HH:mm:ss",new Date()));
-            }else if(op==AUTH){
-                if(ok)send(target);else finish("Авторизация отклонена. Включите режим сопряжения");
-            }else if(ok)ui.postDelayed(()->{if(active==this)event(()->send(STATE));},450);
-            else finish("Розетка отклонила команду");
-        }
     }
 }
